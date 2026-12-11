@@ -19,12 +19,23 @@ jobs:
           java-version: "17"
 
       - name: Baixar Stockfish ARM64 NNUE
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
+          set -euo pipefail
           mkdir -p apps/android/app/src/main/jniLibs/arm64-v8a
-          URL=$(curl -s https://api.github.com/repos/official-stockfish/Stockfish/releases/latest | grep browser_download_url | grep "android-armv8.tar" | head -n 1 | cut -d '"' -f 4)
-          curl -L "$URL" -o /tmp/sf_android.tar
+          URL=$(curl -fsSL -H "Authorization: Bearer $GH_TOKEN" -H "Accept: application/vnd.github+json" \
+            https://api.github.com/repos/official-stockfish/Stockfish/releases/latest \
+            | python3 -c "import sys, json; assets = json.load(sys.stdin).get('assets', []); urls = [a['browser_download_url'] for a in assets if 'android' in a['name'].lower() and 'armv8' in a['name'].lower()]; print(urls[0] if urls else '')")
+          if [ -z "$URL" ]; then
+            echo "Erro: asset Android ARM64 nao encontrado na release mais recente."
+            exit 1
+          fi
+          echo "Baixando: $URL"
+          curl -fsSL "$URL" -o /tmp/sf_android.tar
           tar -xf /tmp/sf_android.tar -C /tmp
-          BIN=$(find /tmp -type f -name "stockfish-android-armv8*" | head -n 1)
+          BIN=$(find /tmp -type f -name "stockfish*android*armv8*" | head -n 1)
+          echo "Binario encontrado: $BIN"
           cp "$BIN" apps/android/app/src/main/jniLibs/arm64-v8a/libstockfish.so
           chmod +x apps/android/app/src/main/jniLibs/arm64-v8a/libstockfish.so
 
