@@ -12,6 +12,25 @@ jobs:
       - name: Baixar codigo
         uses: actions/checkout@v4
 
+      - name: Extrair ZIP e localizar projeto Android
+        run: |
+          set -euo pipefail
+          if [ -z "$(find . -maxdepth 4 -name 'settings.gradle.kts' | head -n 1)" ]; then
+            ZIP_FILE=$(find . -maxdepth 2 -name "*.zip" | head -n 1)
+            if [ -n "$ZIP_FILE" ]; then
+              echo "A extrair $ZIP_FILE..."
+              unzip -qo "$ZIP_FILE" -d .
+            fi
+          fi
+          SETTINGS=$(find . -maxdepth 5 -name "settings.gradle.kts" | head -n 1)
+          if [ -z "$SETTINGS" ]; then
+            echo "Erro: settings.gradle.kts nao encontrado. Envie o ficheiro analisador_xadrez_v4_com_instalador.zip para o repositorio."
+            exit 1
+          fi
+          ANDROID_DIR=$(dirname "$SETTINGS")
+          echo "ANDROID_DIR=$ANDROID_DIR" >> "$GITHUB_ENV"
+          echo "Projeto Android encontrado em: $ANDROID_DIR"
+
       - name: Configurar Java 17
         uses: actions/setup-java@v4
         with:
@@ -23,15 +42,10 @@ jobs:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
           set -euo pipefail
-          mkdir -p apps/android/app/src/main/jniLibs/arm64-v8a /tmp/sf_extract
+          mkdir -p "$ANDROID_DIR/app/src/main/jniLibs/arm64-v8a" /tmp/sf_extract
           URL=$(curl -fsSL -H "Authorization: Bearer $GH_TOKEN" -H "Accept: application/vnd.github+json" \
             "https://api.github.com/repos/official-stockfish/Stockfish/releases?per_page=10" \
             | python3 -c "import sys, json; rels = json.load(sys.stdin); urls = [a['browser_download_url'] for r in rels for a in r.get('assets', []) if 'android' in a['name'].lower() and any(k in a['name'].lower() for k in ('armv8', 'arm64', 'aarch64'))]; urls = urls or [a['browser_download_url'] for r in rels for a in r.get('assets', []) if 'android' in a['name'].lower()]; print(urls[0] if urls else '')")
-          if [ -z "$URL" ]; then
-            echo "Erro: nenhum asset Android encontrado nas ultimas 10 releases."
-            exit 1
-          fi
-          echo "Baixando: $URL"
           curl -fsSL "$URL" -o /tmp/sf_archive
           if [[ "$URL" == *.zip ]]; then
             unzip -q /tmp/sf_archive -d /tmp/sf_extract
@@ -39,9 +53,8 @@ jobs:
             tar -xf /tmp/sf_archive -C /tmp/sf_extract
           fi
           BIN=$(find /tmp/sf_extract -type f ! -name "*.txt" ! -name "*.md" ! -name "*.nnue" -exec ls -S {} + | head -n 1)
-          echo "Binario selecionado: $BIN"
-          cp "$BIN" apps/android/app/src/main/jniLibs/arm64-v8a/libstockfish.so
-          chmod +x apps/android/app/src/main/jniLibs/arm64-v8a/libstockfish.so
+          cp "$BIN" "$ANDROID_DIR/app/src/main/jniLibs/arm64-v8a/libstockfish.so"
+          chmod +x "$ANDROID_DIR/app/src/main/jniLibs/arm64-v8a/libstockfish.so"
 
       - name: Configurar Gradle
         uses: gradle/actions/setup-gradle@v3
@@ -49,11 +62,12 @@ jobs:
           gradle-version: 8.7
 
       - name: Compilar APK Debug
-        working-directory: apps/android
-        run: gradle assembleDebug
+        run: |
+          cd "$ANDROID_DIR"
+          gradle assembleDebug
 
       - name: Publicar APK
         uses: actions/upload-artifact@v4
         with:
           name: AnalisadorXadrez-Android-APK
-          path: apps/android/app/build/outputs/apk/debug/app-debug.apk
+          path: ${{ env.ANDROID_DIR }}/app/build/outputs/apk/debug/app-debug.apk
