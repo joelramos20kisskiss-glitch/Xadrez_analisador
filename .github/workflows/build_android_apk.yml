@@ -18,18 +18,77 @@ jobs:
           if [ -z "$(find . -maxdepth 4 -name 'settings.gradle.kts' | head -n 1)" ]; then
             ZIP_FILE=$(find . -maxdepth 2 -name "*.zip" | head -n 1)
             if [ -n "$ZIP_FILE" ]; then
-              echo "A extrair $ZIP_FILE..."
               unzip -qo "$ZIP_FILE" -d .
             fi
           fi
           SETTINGS=$(find . -maxdepth 5 -name "settings.gradle.kts" | head -n 1)
-          if [ -z "$SETTINGS" ]; then
-            echo "Erro: settings.gradle.kts nao encontrado. Envie o ficheiro analisador_xadrez_v4_com_instalador.zip para o repositorio."
-            exit 1
-          fi
           ANDROID_DIR=$(dirname "$SETTINGS")
           echo "ANDROID_DIR=$ANDROID_DIR" >> "$GITHUB_ENV"
-          echo "Projeto Android encontrado em: $ANDROID_DIR"
+
+      - name: Corrigir RemoteServerClient.kt
+        run: |
+          cat << 'EOF' > "$ANDROID_DIR/app/src/main/java/com/analisador/xadrez/core/importers/RemoteServerClient.kt"
+          package com.analisador.xadrez.core.importers
+
+          import android.content.Context
+          import android.content.Intent
+          import com.analisador.xadrez.core.chess.GameAnalysisReport
+          import org.json.JSONObject
+          import java.io.OutputStreamWriter
+          import java.net.HttpURLConnection
+          import java.net.URL
+
+          object RemoteServerClient {
+              fun importAndStartOnDesktop(baseUrl: String, pgn: String, profile: String = "expert", maxDepth: Int = 24): String {
+                  val cleanBase = baseUrl.trimEnd('/')
+                  val impResp = postJson("$cleanBase/v1/games/import", JSONObject().put("pgn", pgn).toString())
+                  val gameId = JSONObject(impResp).getString("game_id")
+                  val anaBody = JSONObject()
+                      .put("game_id", gameId)
+                      .put("profile", profile)
+                      .put("custom_depth", maxDepth)
+                      .toString()
+                  val anaResp = postJson("$cleanBase/v1/analyses", anaBody)
+                  return JSONObject(anaResp).getString("analysis_id")
+              }
+
+              private fun postJson(urlStr: String, body: String): String {
+                  val conn = (URL(urlStr).openConnection() as HttpURLConnection).apply {
+                      requestMethod = "POST"
+                      doOutput = true
+                      connectTimeout = 8_000
+                      readTimeout = 15_000
+                      setRequestProperty("Content-Type", "application/json")
+                  }
+                  OutputStreamWriter(conn.outputStream).use { it.write(body) }
+                  return conn.inputStream.bufferedReader().use { it.readText() }
+              }
+
+              fun shareAnnotatedPgn(context: Context, report: GameAnalysisReport) {
+                  val sb = StringBuilder()
+                  sb.appendLine("[White \"${report.whiteName}\"]")
+                  sb.appendLine("[Black \"${report.blackName}\"]")
+                  report.opening?.let {
+                      sb.appendLine("[ECO \"${it.eco}\"]")
+                      sb.appendLine("[Opening \"${it.name} - ${it.variant}\"]")
+                  }
+                  sb.appendLine()
+                  report.moves.forEach { m ->
+                      if (m.ply % 2 == 1) sb.append("${(m.ply + 1) / 2}. ")
+                      sb.append("${m.playedSan} { ${m.category.labelPt}")
+                      if (m.bestUci != null && m.bestUci != m.playedUci) sb.append(" | melhor: ${m.bestUci}")
+                      sb.append(" } ")
+                  }
+                  val intent = Intent(Intent.ACTION_SEND).apply {
+                      type = "text/plain"
+                      putExtra(Intent.EXTRA_SUBJECT, "Analise de Xadrez NNUE: ${report.whiteName} vs ${report.blackName}")
+                      putExtra(Intent.EXTRA_TEXT, sb.toString().trim())
+                      addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                  }
+                  context.startActivity(Intent.createChooser(intent, "Compartilhar PGN Anotado").addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+              }
+          }
+          EOF
 
       - name: Configurar Java 17
         uses: actions/setup-java@v4
